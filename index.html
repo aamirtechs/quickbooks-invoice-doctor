@@ -1,0 +1,1961 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuickBooks Invoice Doctor - AamirTechs</title>
+<style>
+:root{--navy:#0b1f3a;--gold:#d4a72c;--bg:#f6f8fb;--ink:#1c2733;--muted:#5b6b7c;--line:#d9e1ea}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--navy);color:#fff;padding:28px 20px;border-bottom:4px solid var(--gold)}
+header .wrap{max-width:880px;margin:0 auto}
+header h1{margin:0 0 6px;font-size:1.6rem}
+header p{margin:0;color:#c8d4e4}
+main{max-width:880px;margin:24px auto;padding:0 20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px;box-shadow:0 1px 3px rgba(11,31,58,.08)}
+label{display:block;font-weight:600;margin:14px 0 6px}
+.card>label:first-child{margin-top:0}
+textarea{width:100%;min-height:180px;padding:10px;border:1px solid var(--line);border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem}
+input[type=text],input[type=number],select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:.95rem;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:4px}
+.grid label{margin:0 0 6px}
+.checks{display:flex;flex-wrap:wrap;gap:16px;margin-top:10px}
+.checks label{margin:0;font-weight:400}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+button{background:var(--navy);color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:.95rem;cursor:pointer}
+button.alt{background:#fff;color:var(--navy);border:1px solid var(--navy)}
+button.gold{background:var(--gold);color:#0b1f3a;font-weight:600}
+pre{background:#0b1f3a;color:#eef3f9;border-radius:8px;padding:16px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;min-height:60px;font-size:.85rem}
+footer{max-width:880px;margin:0 auto 32px;padding:0 20px;color:var(--muted);font-size:.9rem}
+footer a{color:var(--navy)}
+.hint{color:var(--muted);font-size:.85rem;margin-top:6px;font-weight:400}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>QuickBooks Invoice Doctor</h1><p>Audit a QuickBooks Online invoices CSV export offline: duplicate invoice numbers, line items that do not sum to the total, paid invoices still carrying an open balance, overdue and stale invoices with aging buckets, voided balances, missing customers, due dates and terms, and currency mixing.</p></div></header>
+<main><div class="card">
+<label for="file">Input CSV file</label>
+<input type="file" id="file" accept=".csv,text/csv">
+<label for="input">Or paste the QuickBooks invoices CSV</label>
+<textarea id="input" spellcheck="false" placeholder="Paste a QuickBooks invoices CSV here, or load the sample."></textarea>
+<label>Options</label>
+<div class="grid">
+<div><label for="opt-format">Output <span class="hint">(--format)</span></label><select id="opt-format"><option value="text">Text</option><option value="json">JSON</option><option value="csv">CSV</option></select></div>
+<div><label for="opt-as-of">As of <span class="hint">(--as-of)</span></label><input type="text" id="opt-as-of" value="2026-12-16"></div>
+<div><label for="opt-tolerance">Tolerance <span class="hint">(--tolerance)</span></label><input type="text" id="opt-tolerance" value="0.01"></div>
+<div><label for="opt-stale-days">Stale days <span class="hint">(--stale-days)</span></label><input type="text" id="opt-stale-days" value="90"></div>
+<div><label for="opt-concentration">Concentration % <span class="hint">(--concentration-threshold)</span></label><input type="text" id="opt-concentration" value="50"></div>
+<div><label for="opt-currency">Currency <span class="hint">(--currency)</span></label><input type="text" id="opt-currency" placeholder="USD"></div>
+<div><label for="opt-max">Max examples <span class="hint">(--max-examples)</span></label><input type="number" id="opt-max" step="1" value="3"></div>
+</div>
+<div class="checks">
+<label><input type="checkbox" id="opt-verbose"> Verbose</label>
+</div>
+<div class="row"><button class="gold" id="run" type="button">Run check</button><button class="alt" id="sample" type="button">Load sample</button><button class="alt" id="download" type="button">Download report</button></div>
+<label for="out">Report</label>
+<pre id="out">Your report will appear here.</pre>
+</div></main>
+<footer>
+<p>Built by AamirTechs. <a href="https://aamirtechs.github.io/">All tools</a> | <a href="https://github.com/aamirtechs/quickbooks-invoice-doctor">Source</a></p>
+<p>Privacy: this tool runs 100% in your browser, nothing is uploaded.</p>
+</footer>
+<script id="core">
+// Pure logic port of quickbooks_invoice_doctor.py. No DOM access here.
+var PY_WS_CLASS = "\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+var PY_STRIP_RE = new RegExp("^[" + PY_WS_CLASS + "]+|[" + PY_WS_CLASS + "]+$", "g");
+function pyStrip(s) { return String(s).replace(PY_STRIP_RE, ""); }
+function cpLen(s) { return Array.from(String(s)).length; }
+function padRightCp(s, w) {
+  s = String(s);
+  var n = cpLen(s);
+  while (n < w) { s += " "; n++; }
+  return s;
+}
+function cmpPyStr(a, b) {
+  var aa = Array.from(String(a)), bb = Array.from(String(b));
+  var n = Math.min(aa.length, bb.length);
+  for (var i = 0; i < n; i++) {
+    var ca = aa[i].codePointAt(0), cb = bb[i].codePointAt(0);
+    if (ca !== cb) return ca < cb ? -1 : 1;
+  }
+  return aa.length === bb.length ? 0 : (aa.length < bb.length ? -1 : 1);
+}
+var NON_PRINTABLE_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}\p{Zs}]/u;
+function hexPad(cp, w) {
+  var h = cp.toString(16);
+  while (h.length < w) h = "0" + h;
+  return h;
+}
+function pyRepr(s) {
+  s = String(s);
+  var quote = "'";
+  if (s.indexOf("'") >= 0 && s.indexOf('"') < 0) quote = '"';
+  var out = quote;
+  for (const ch of s) {
+    var cp = ch.codePointAt(0);
+    if (ch === quote || ch === "\\") out += "\\" + ch;
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (cp === 0x20 || !NON_PRINTABLE_RE.test(ch)) out += ch;
+    else if (cp < 0x100) out += "\\x" + hexPad(cp, 2);
+    else if (cp < 0x10000) out += "\\u" + hexPad(cp, 4);
+    else out += "\\U" + hexPad(cp, 8);
+  }
+  return out + quote;
+}
+// CSV parsing with CPython csv module semantics for a comma delimiter.
+function parseCsvRows(text) {
+  var rows = [], row = [], field = "";
+  var state = 0, skipLF = false, touched = false;
+  function endField() { row.push(field); field = ""; }
+  function endRow() {
+    if (!touched && row.length === 0 && field === "") rows.push([]);
+    else { endField(); rows.push(row); }
+    row = []; touched = false;
+  }
+  for (var i = 0; i < text.length; i++) {
+    var ch = text[i];
+    if (skipLF) { skipLF = false; if (ch === "\n") continue; }
+    if (state === 2) {
+      if (ch === '"') state = 3; else field += ch;
+      continue;
+    }
+    if (state === 3) {
+      if (ch === '"') { field += '"'; state = 2; continue; }
+      state = 1;
+    }
+    if (ch === ",") { endField(); state = 0; touched = true; continue; }
+    if (ch === "\r" || ch === "\n") {
+      endRow(); state = 0;
+      if (ch === "\r") skipLF = true;
+      continue;
+    }
+    if (state === 0 && ch === '"') { state = 2; touched = true; continue; }
+    field += ch; state = 1; touched = true;
+  }
+  if (state !== 0 || row.length > 0 || field !== "") endRow();
+  return rows;
+}
+function pyJsonEscape(s) {
+  var out = '"';
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i), ch = s[i];
+    if (ch === '"') out += '\\"';
+    else if (ch === "\\") out += "\\\\";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\b") out += "\\b";
+    else if (ch === "\f") out += "\\f";
+    else if (c < 0x20 || c > 0x7e) {
+      var hex = c.toString(16);
+      while (hex.length < 4) hex = "0" + hex;
+      out += "\\u" + hex;
+    } else out += ch;
+  }
+  return out + '"';
+}
+function pyJson(value, ind) {
+  var pad = " ".repeat(ind), pad2 = " ".repeat(ind + 2);
+  if (value === null || value === undefined) return "null";
+  if (value === true) return "true";
+  if (value === false) return "false";
+  if (typeof value === "number" || typeof value === "bigint")
+    return String(value);
+  if (typeof value === "string") return pyJsonEscape(value);
+  if (Array.isArray(value)) {
+    if (!value.length) return "[]";
+    return "[\n" + value.map(function (item) {
+      return pad2 + pyJson(item, ind + 2);
+    }).join(",\n") + "\n" + pad + "]";
+  }
+  // Maps keep Python dict insertion order even for numeric keys.
+  var keys = value instanceof Map ? Array.from(value.keys())
+                                  : Object.keys(value);
+  if (!keys.length) return "{}";
+  return "{\n" + keys.map(function (k) {
+    var v = value instanceof Map ? value.get(k) : value[k];
+    return pad2 + pyJsonEscape(k) + ": " + pyJson(v, ind + 2);
+  }).join(",\n") + "\n" + pad + "}";
+}
+// Unicode decimal digit blocks: [first code point, value of first].
+var ND_BLOCKS = [[48, 0], [1632, 0], [1776, 0], [1984, 0], [2406, 0], [2534, 0], [2662, 0], [2790, 0], [2918, 0], [3046, 0], [3174, 0], [3302, 0], [3430, 0], [3558, 0], [3664, 0], [3792, 0], [3872, 0], [4160, 0], [4240, 0], [6112, 0], [6160, 0], [6470, 0], [6608, 0], [6784, 0], [6800, 0], [6992, 0], [7088, 0], [7232, 0], [7248, 0], [42528, 0], [43216, 0], [43264, 0], [43472, 0], [43504, 0], [43600, 0], [44016, 0], [65296, 0], [66720, 0], [68912, 0], [69734, 0], [69872, 0], [69942, 0], [70096, 0], [70384, 0], [70736, 0], [70864, 0], [71248, 0], [71360, 0], [71472, 0], [71904, 0], [72016, 0], [72784, 0], [73040, 0], [73120, 0], [73552, 0], [92768, 0], [92864, 0], [93008, 0], [120782, 0], [120792, 0], [120802, 0], [120812, 0], [120822, 0], [123200, 0], [123632, 0], [124144, 0], [125264, 0], [130032, 0]];
+function digitValue(ch) {
+  var cp = ch.codePointAt(0);
+  for (var i = 0; i < ND_BLOCKS.length; i++) {
+    if (cp >= ND_BLOCKS[i][0] && cp < ND_BLOCKS[i][0] + 10)
+      return cp - ND_BLOCKS[i][0];
+  }
+  return null;
+}
+function normalizeDigits(s) {
+  var out = "";
+  for (const ch of String(s)) {
+    var v = digitValue(ch);
+    out += v !== null ? String(v) : ch;
+  }
+  return out;
+}
+function UsageError(message) {
+  var e = new Error(message);
+  e.isUsageError = true;
+  return e;
+}
+// Decimal with CPython context semantics: precision 28, half even.
+// A value is {s: 1 or -1, c: BigInt coefficient, e: exponent} for
+// s * c * 10^e, or {s, special: "inf" or "nan"}.
+var DEC_PREC = 28;
+function decMake(sign, coef, exp) {
+  return { s: sign < 0 ? -1 : 1, c: coef, e: exp, special: null };
+}
+function decSpecial(sign, kind) {
+  return { s: sign < 0 ? -1 : 1, c: 0n, e: 0, special: kind };
+}
+function decDigits(coef) { return coef === 0n ? 1 : coef.toString().length; }
+function decParse(text) {
+  // Python Decimal(str): whitespace trimmed, underscores ignored,
+  // Unicode decimal digits accepted, inf/infinity/nan spellings.
+  var t = pyStrip(String(text)).replace(/_/g, "");
+  var m = /^([+-]?)(inf(?:inity)?|s?nan\d*)$/i.exec(t);
+  if (m) {
+    var kind = /^s?nan/i.test(m[2]) ? "nan" : "inf";
+    return decSpecial(m[1] === "-" ? -1 : 1, kind);
+  }
+  var norm = normalizeDigits(t);
+  m = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(norm);
+  if (!m) return null;
+  var intPart = m[2] || "";
+  var fracPart = m[3] !== undefined ? m[3] : (m[4] || "");
+  var coef = BigInt(intPart + fracPart || "0");
+  var exp = -fracPart.length + (m[5] ? parseInt(m[5], 10) : 0);
+  return decMake(m[1] === "-" ? -1 : 1, coef, exp);
+}
+function decRoundContext(d) {
+  if (d.special || d.c === 0n) return d;
+  var digits = decDigits(d.c);
+  if (digits <= DEC_PREC) return d;
+  var drop = digits - DEC_PREC;
+  var divisor = 10n ** BigInt(drop);
+  var q = d.c / divisor, r = d.c % divisor;
+  var half = divisor / 2n;
+  if (r > half || (r === half && q % 2n === 1n)) q += 1n;
+  var exp = d.e + drop;
+  if (decDigits(q) > DEC_PREC) { q = q / 10n; exp += 1; }
+  return decMake(d.s, q, exp);
+}
+function decIsZero(d) { return !d.special && d.c === 0n; }
+function decCmp(a, b) {
+  if (a.special === "nan" || b.special === "nan")
+    throw new Error("InvalidOperation: comparison with NaN");
+  if (a.special === "inf" || b.special === "inf") {
+    var av = a.special === "inf" ? a.s : 0;
+    var bv = b.special === "inf" ? b.s : 0;
+    if (av !== bv) return av < bv ? -1 : 1;
+    if (a.special === "inf" && b.special === "inf")
+      return a.s === b.s ? 0 : (a.s < b.s ? -1 : 1);
+    return a.special === "inf" ? a.s : -b.s;
+  }
+  if (decIsZero(a) && decIsZero(b)) return 0;
+  if (a.s !== b.s) return a.s < b.s ? -1 : 1;
+  var mag = decCmpMagnitude(a, b);
+  return a.s > 0 ? mag : -mag;
+}
+function decCmpMagnitude(a, b) {
+  if (decIsZero(a)) return decIsZero(b) ? 0 : -1;
+  if (decIsZero(b)) return 1;
+  var adjA = decDigits(a.c) + a.e;
+  var adjB = decDigits(b.c) + b.e;
+  if (adjA !== adjB) return adjA < adjB ? -1 : 1;
+  var e = Math.min(a.e, b.e);
+  var ca = a.c * (10n ** BigInt(a.e - e));
+  var cb = b.c * (10n ** BigInt(b.e - e));
+  return ca === cb ? 0 : (ca < cb ? -1 : 1);
+}
+function decAdd(a, b) {
+  if (a.special === "nan" || b.special === "nan")
+    return decSpecial(1, "nan");
+  if (a.special === "inf" || b.special === "inf") {
+    if (a.special === "inf" && b.special === "inf" && a.s !== b.s)
+      return decSpecial(1, "nan");
+    return a.special === "inf" ? a : b;
+  }
+  var e = Math.min(a.e, b.e);
+  var ca = BigInt(a.s) * a.c * (10n ** BigInt(a.e - e));
+  var cb = BigInt(b.s) * b.c * (10n ** BigInt(b.e - e));
+  var sum = ca + cb;
+  if (sum === 0n) {
+    var negZero = a.s < 0 && b.s < 0 && decIsZero(a) && decIsZero(b);
+    return decMake(negZero ? -1 : 1, 0n, e);
+  }
+  return decRoundContext(
+    decMake(sum < 0n ? -1 : 1, sum < 0n ? -sum : sum, e));
+}
+function decSub(a, b) {
+  var flipped = b.special ? decSpecial(-b.s, b.special)
+                          : decMake(-b.s, b.c, b.e);
+  return decAdd(a, flipped);
+}
+function decMul(a, b) {
+  if (a.special === "nan" || b.special === "nan")
+    return decSpecial(1, "nan");
+  if (a.special === "inf" || b.special === "inf") {
+    var other = a.special === "inf" ? b : a;
+    if (decIsZero(other)) return decSpecial(1, "nan");
+    return decSpecial(a.s * b.s, "inf");
+  }
+  return decRoundContext(decMake(a.s * b.s, a.c * b.c, a.e + b.e));
+}
+function decDiv(a, b) {
+  if (a.special === "nan" || b.special === "nan")
+    return decSpecial(1, "nan");
+  if (b.special === "inf")
+    return a.special === "inf" ? decSpecial(1, "nan")
+                               : decMake(a.s * b.s, 0n, 0);
+  if (a.special === "inf") return decSpecial(a.s * b.s, "inf");
+  if (decIsZero(b)) {
+    if (decIsZero(a)) return decSpecial(1, "nan");
+    throw new Error("DivisionByZero");
+  }
+  if (decIsZero(a)) return decMake(a.s * b.s, 0n, a.e - b.e);
+  // Correctly rounded to 28 significant digits, half even.
+  var num = a.c, den = b.c;
+  var shift = DEC_PREC + 2 - (decDigits(num) - decDigits(den));
+  var scaledNum, scaledDen;
+  if (shift >= 0) {
+    scaledNum = num * (10n ** BigInt(shift));
+    scaledDen = den;
+  } else {
+    scaledNum = num;
+    scaledDen = den * (10n ** BigInt(-shift));
+  }
+  var q = scaledNum / scaledDen;
+  var r = scaledNum % scaledDen;
+  var exp = a.e - b.e - shift;
+  // q has DEC_PREC+1 or DEC_PREC+2 digits; round the tail off,
+  // remembering whether the division remainder was nonzero.
+  var sticky = r !== 0n;
+  while (decDigits(q) > DEC_PREC) {
+    var last = q % 10n;
+    q = q / 10n;
+    exp += 1;
+    if (decDigits(q) === DEC_PREC) {
+      if (last > 5n || (last === 5n && (sticky || q % 2n === 1n)))
+        q += 1n;
+      break;
+    }
+    if (last !== 0n) sticky = true;
+  }
+  if (decDigits(q) > DEC_PREC) { q = q / 10n; exp += 1; }
+  return decMake(a.s * b.s, q, exp);
+}
+function decNeg(d) {
+  // Unary minus applies the context: -0 and -(-0) are both +0.
+  if (d.special) return decSpecial(-d.s, d.special);
+  if (decIsZero(d)) return decMake(1, 0n, d.e);
+  return decRoundContext(decMake(-d.s, d.c, d.e));
+}
+function decAbs(d) {
+  if (d.special) return decSpecial(1, d.special);
+  return decRoundContext(decMake(1, d.c, d.e));
+}
+function decQuantize(d, targetExp) {
+  if (d.special)
+    throw new Error("InvalidOperation: quantize of " + d.special);
+  var coef, exp = targetExp;
+  if (d.e >= targetExp) {
+    coef = d.c * (10n ** BigInt(d.e - targetExp));
+  } else {
+    var drop = targetExp - d.e;
+    var divisor = 10n ** BigInt(drop);
+    coef = d.c / divisor;
+    var r = d.c % divisor;
+    var half = divisor / 2n;
+    if (r > half || (r === half && coef % 2n === 1n)) coef += 1n;
+  }
+  if (decDigits(coef) > DEC_PREC)
+    throw new Error("InvalidOperation: quantize result too long");
+  return decMake(d.s, coef, exp);
+}
+function decNormalize(d) {
+  if (d.special) return d;
+  var r = decRoundContext(d);
+  if (decIsZero(r)) return decMake(r.s, 0n, 0);
+  var coef = r.c, exp = r.e;
+  while (coef % 10n === 0n) { coef = coef / 10n; exp += 1; }
+  return decMake(r.s, coef, exp);
+}
+function decFormatF(d) {
+  if (d.special === "inf") return d.s < 0 ? "-Infinity" : "Infinity";
+  if (d.special === "nan") return d.s < 0 ? "-NaN" : "NaN";
+  var digits = d.c.toString();
+  var out;
+  if (d.e >= 0) {
+    out = digits + "0".repeat(d.e);
+  } else if (digits.length > -d.e) {
+    out = digits.slice(0, digits.length + d.e) + "." +
+          digits.slice(digits.length + d.e);
+  } else {
+    out = "0." + "0".repeat(-d.e - digits.length) + digits;
+  }
+  return (d.s < 0 ? "-" : "") + out;
+}
+function decKey(d) {
+  // Numeric equality key: 1.0, 1.00 and -0 all match their peers.
+  if (d.special) return d.special + d.s;
+  var n = decNormalize(d);
+  if (decIsZero(n)) return "0";
+  return n.s + ":" + n.c.toString() + ":" + n.e;
+}
+var DEC_ZERO = decMake(1, 0n, 0);
+
+var VERSION = "1.0.0";
+var FIELD_HEADERS = [
+  ["invoice_no", ["invoice no", "invoice number", "invoice",
+                  "doc number", "doc no", "document number",
+                  "transaction no", "num", "number", "ref no",
+                  "reference no"]],
+  ["customer", ["customer", "customer name", "name", "client",
+                "customer company", "company"]],
+  ["invoice_date", ["invoice date", "date", "transaction date",
+                    "txn date", "created", "created date"]],
+  ["due_date", ["due date", "due", "payment due date"]],
+  ["terms", ["terms", "payment terms", "term"]],
+  ["total", ["amount", "total", "invoice total", "total amount",
+             "amount total", "invoice amount"]],
+  ["open_balance", ["open balance", "balance", "balance due",
+                    "amount due", "remaining balance",
+                    "open amount", "amount open",
+                    "balance remaining"]],
+  ["status", ["status", "invoice status", "state",
+              "payment status"]],
+  ["item", ["item", "product", "product service", "item name",
+            "service", "product or service"]],
+  ["quantity", ["quantity", "qty", "units"]],
+  ["rate", ["rate", "price", "unit price", "sales price"]],
+  ["line_amount", ["line amount", "line total", "item amount",
+                   "line item amount"]],
+  ["currency", ["currency", "currency code", "curr"]],
+  ["txn_type", ["transaction type", "type", "txn type"]],
+  ["tax", ["tax", "sales tax", "tax amount", "total tax"]],
+  ["discount", ["discount", "discount amount", "total discount"]],
+  ["shipping", ["shipping", "shipping amount", "delivery"]],
+  ["paid_amount", ["amount paid", "paid", "payments",
+                   "payment amount", "total paid"]]
+];
+var LINE_FIELDS = ["item", "quantity", "rate", "line_amount"];
+var SIGNATURE_FIELDS = ["customer", "invoice_date", "due_date",
+                        "terms", "total", "open_balance", "status",
+                        "currency", "txn_type"];
+var NON_INVOICE_TYPES = {};
+["payment", "bill", "sales receipt", "estimate", "quote",
+ "purchase order", "expense", "deposit", "journal entry",
+ "transfer", "credit card payment"].forEach(function (t) {
+  NON_INVOICE_TYPES[t] = true;
+});
+var CURRENCY_RE = /^[A-Za-z]{3}$/;
+
+function normalizeHeader(raw) {
+  var text = pyStrip(raw || "").toLowerCase();
+  text = text.replace(/[^a-z0-9]+/g, " ");
+  return pyStrip(text.replace(/\s+/g, " "));
+}
+function parseMoney(raw) {
+  var text = pyStrip(raw || "");
+  if (text === "") return [null, null];
+  var negative = false;
+  if (text.charAt(0) === "(" && text.charAt(text.length - 1) === ")") {
+    negative = true;
+    text = pyStrip(text.slice(1, -1));
+  }
+  text = text.split("$").join("").split("\u20ac").join("")
+             .split("\u00a3").join("").split("\u00a5").join("")
+             .split(" ").join("");
+  if (text.charAt(text.length - 1) === "-") {
+    negative = true;
+    text = text.slice(0, -1);
+  }
+  if (/[^0-9.,\-+]/.test(text)) return [null, "not_a_number"];
+  if (text.indexOf(",") >= 0) {
+    if (!/^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(text))
+      return [null, "bad_separator"];
+    text = text.split(",").join("");
+  }
+  var value = decParse(text);
+  if (value === null) return [null, "not_a_number"];
+  return [negative ? decNeg(value) : value, null];
+}
+function parseQuantity(raw) {
+  var text = pyStrip(raw || "").split(" ").join("");
+  if (text === "") return [null, null];
+  if (text.indexOf(",") >= 0) {
+    if (!/^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(text))
+      return [null, "bad_separator"];
+    text = text.split(",").join("");
+  }
+  var value = decParse(text);
+  if (value === null) return [null, "not_a_number"];
+  return [value, null];
+}
+function moneyStr(value) {
+  if (value === null || value === undefined) return "";
+  return decFormatF(decQuantize(value, -2));
+}
+// Dates are {y, m, d, days}; days is a civil day count for diffs.
+function daysFromCivil(y, m, d) {
+  var yy = m <= 2 ? y - 1 : y;
+  var era = Math.floor(yy / 400);
+  var yoe = yy - era * 400;
+  var mp = m > 2 ? m - 3 : m + 9;
+  var doy = Math.floor((153 * mp + 2) / 5) + d - 1;
+  var doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+function makeDate(y, m, d) {
+  if (y < 1 || y > 9999 || m < 1 || m > 12 || d < 1) return null;
+  var leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  var dim = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (d > dim[m - 1]) return null;
+  return { y: y, m: m, d: d, days: daysFromCivil(y, m, d) };
+}
+function addDays(dt, n) {
+  // n is a BigInt day count from terms text.
+  var days = BigInt(dt.days) + n;
+  var minDays = BigInt(daysFromCivil(1, 1, 1));
+  var maxDays = BigInt(daysFromCivil(9999, 12, 31));
+  if (days < minDays || days > maxDays)
+    throw new Error("OverflowError: date value out of range");
+  var z = Number(days) + 719468;
+  var era = Math.floor(z / 146097);
+  var doe = z - era * 146097;
+  var yoe = Math.floor((doe - Math.floor(doe / 1460) +
+    Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  var y = yoe + era * 400;
+  var doy = doe - (365 * yoe + Math.floor(yoe / 4) -
+                   Math.floor(yoe / 100));
+  var mp = Math.floor((5 * doy + 2) / 153);
+  var d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  var m = mp < 10 ? mp + 3 : mp - 9;
+  if (m <= 2) y += 1;
+  return { y: y, m: m, d: d, days: Number(days) };
+}
+function isoDate(dt) {
+  var y = String(dt.y);
+  while (y.length < 4) y = "0" + y;
+  return y + "-" + (dt.m < 10 ? "0" : "") + dt.m + "-" +
+    (dt.d < 10 ? "0" : "") + dt.d;
+}
+function monthKey(dt) {
+  // Python strftime("%Y-%m") does not zero pad years under 1000.
+  return dt.y + "-" + (dt.m < 10 ? "0" : "") + dt.m;
+}
+var MONTH_ABBR = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+                   jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+var MONTH_FULL = { january: 1, february: 2, march: 3, april: 4, may: 5,
+                   june: 6, july: 7, august: 8, september: 9,
+                   october: 10, november: 11, december: 12 };
+function parseDate(raw) {
+  var text = pyStrip(raw || "");
+  if (!text) return null;
+  var cleaned = pyStrip(text.split("T").join(" "));
+  cleaned = cleaned.replace(
+    new RegExp("[" + PY_WS_CLASS + "]+\\p{Nd}{1,2}:\\p{Nd}{2}" +
+               "(:\\p{Nd}{2})?[" + PY_WS_CLASS + "]*([AaPp][Mm])?$", "u"),
+    "");
+  var WS = "[" + PY_WS_CLASS + "]+";
+  var m, r;
+  // Formats in the Python order: %Y-%m-%d, %m/%d/%Y, %m/%d/%y,
+  // %Y/%m/%d, %b %d, %Y, %B %d, %Y, %d %b %Y, %d %B %Y,
+  // %d/%m/%Y, %d/%m/%y. A format whose fields form no real date
+  // falls through to the next, like strptime raising ValueError.
+  m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(cleaned);
+  if (m) { r = makeDate(+m[1], +m[2], +m[3]); if (r) return r; }
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(cleaned);
+  if (m) { r = makeDate(+m[3], +m[1], +m[2]); if (r) return r; }
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{2})$/.exec(cleaned);
+  if (m) {
+    r = makeDate(yearFromTwoDigits(+m[3]), +m[1], +m[2]);
+    if (r) return r;
+  }
+  m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(cleaned);
+  if (m) { r = makeDate(+m[1], +m[2], +m[3]); if (r) return r; }
+  m = new RegExp("^([A-Za-z]{3})" + WS + "(\\d{1,2})," + WS +
+                 "(\\d{4})$").exec(cleaned);
+  if (m && MONTH_ABBR[m[1].toLowerCase()]) {
+    r = makeDate(+m[3], MONTH_ABBR[m[1].toLowerCase()], +m[2]);
+    if (r) return r;
+  }
+  m = new RegExp("^([A-Za-z]+)" + WS + "(\\d{1,2})," + WS +
+                 "(\\d{4})$").exec(cleaned);
+  if (m && MONTH_FULL[m[1].toLowerCase()]) {
+    r = makeDate(+m[3], MONTH_FULL[m[1].toLowerCase()], +m[2]);
+    if (r) return r;
+  }
+  m = new RegExp("^(\\d{1,2})" + WS + "([A-Za-z]{3})" + WS +
+                 "(\\d{4})$").exec(cleaned);
+  if (m && MONTH_ABBR[m[2].toLowerCase()]) {
+    r = makeDate(+m[3], MONTH_ABBR[m[2].toLowerCase()], +m[1]);
+    if (r) return r;
+  }
+  m = new RegExp("^(\\d{1,2})" + WS + "([A-Za-z]+)" + WS +
+                 "(\\d{4})$").exec(cleaned);
+  if (m && MONTH_FULL[m[2].toLowerCase()]) {
+    r = makeDate(+m[3], MONTH_FULL[m[2].toLowerCase()], +m[1]);
+    if (r) return r;
+  }
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(cleaned);
+  if (m) { r = makeDate(+m[3], +m[2], +m[1]); if (r) return r; }
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{2})$/.exec(cleaned);
+  if (m) {
+    r = makeDate(yearFromTwoDigits(+m[3]), +m[2], +m[1]);
+    if (r) return r;
+  }
+  return null;
+}
+function yearFromTwoDigits(yy) { return yy <= 68 ? 2000 + yy : 1900 + yy; }
+function canonicalStatus(raw) {
+  var text = pyStrip(raw || "").toLowerCase();
+  if (!text) return null;
+  if (text.indexOf("void") >= 0) return "voided";
+  if (text.indexOf("delet") >= 0) return "deleted";
+  if (text.indexOf("partial") >= 0) return "partially_paid";
+  if (text.indexOf("overdue") >= 0) return "overdue";
+  if (text.indexOf("paid") >= 0 ||
+      ["closed", "complete", "completed"].indexOf(text) >= 0)
+    return "paid";
+  if (["open", "unpaid", "sent", "due", "outstanding",
+       "not paid", "pending payment"].indexOf(text) >= 0)
+    return "open";
+  return null;
+}
+function termsDays(raw) {
+  var text = pyStrip(raw || "").toLowerCase();
+  if (!text) return null;
+  if (text.indexOf("receipt") >= 0 ||
+      ["cod", "due now", "immediate"].indexOf(text) >= 0)
+    return 0n;
+  var m = new RegExp("net[" + PY_WS_CLASS + "]*(\\p{Nd}+)", "u")
+    .exec(text);
+  if (m) return BigInt(normalizeDigits(m[1]));
+  return null;
+}
+function gv(row, field) {
+  var v = row[field];
+  return v === undefined || v === null ? "" : v;
+}
+function invoiceLabel(number, row) {
+  number = pyStrip(number || "");
+  return number ? number : "(row " + row + ")";
+}
+function signatureValue(row, field) {
+  var raw = pyStrip(gv(row, field)).toLowerCase();
+  if (field === "total" || field === "open_balance") {
+    var parsed = parseMoney(gv(row, field));
+    if (parsed[0] !== null) return moneyStr(parsed[0]);
+  }
+  if (field === "invoice_date" || field === "due_date") {
+    var dt = parseDate(gv(row, field));
+    if (dt !== null) return isoDate(dt);
+  }
+  return raw;
+}
+function fillValues(inv, row) {
+  FIELD_HEADERS.forEach(function (pair) {
+    var field = pair[0];
+    if (LINE_FIELDS.indexOf(field) >= 0) return;
+    if (!inv.values[field]) {
+      var raw = pyStrip(gv(row, field));
+      if (raw) inv.values[field] = raw;
+    }
+  });
+}
+function makeInvoice(number, rows) {
+  var inv = { number: number, rows: rows.slice(),
+              first_row: rows[0]._row, values: {} };
+  rows.forEach(function (r) { fillValues(inv, r); });
+  return inv;
+}
+function compatible(inv, row) {
+  for (var i = 0; i < SIGNATURE_FIELDS.length; i++) {
+    var field = SIGNATURE_FIELDS[i];
+    var existing = inv.values[field] || "";
+    var incoming = pyStrip(gv(row, field));
+    if (!existing || !incoming) continue;
+    var probe = {};
+    probe[field] = existing;
+    if (signatureValue(probe, field) !== signatureValue(row, field))
+      return false;
+  }
+  return true;
+}
+function buildInvoices(rows, hasLineColumns) {
+  var excluded = [], usable = [];
+  rows.forEach(function (r) {
+    var txnType = pyStrip(gv(r, "txn_type")).toLowerCase();
+    if (NON_INVOICE_TYPES[txnType]) excluded.push(r);
+    else usable.push(r);
+  });
+  var invoices = [];
+  var byNumber = new Map();
+  function remember(inv) {
+    var key = inv.number.toLowerCase();
+    if (!byNumber.has(key)) byNumber.set(key, []);
+    byNumber.get(key).push(inv);
+  }
+  usable.forEach(function (r) {
+    var number = pyStrip(gv(r, "invoice_no"));
+    if (!number || !hasLineColumns) {
+      var inv = makeInvoice(number, [r]);
+      invoices.push(inv);
+      if (number) remember(inv);
+      return;
+    }
+    var placed = null;
+    var candidates = byNumber.get(number.toLowerCase()) || [];
+    for (var i = 0; i < candidates.length; i++) {
+      if (compatible(candidates[i], r)) { placed = candidates[i]; break; }
+    }
+    if (placed === null) {
+      placed = makeInvoice(number, [r]);
+      invoices.push(placed);
+      remember(placed);
+    } else {
+      placed.rows.push(r);
+      fillValues(placed, r);
+    }
+  });
+  invoices.sort(function (a, b) { return a.first_row - b.first_row; });
+  return [invoices, excluded];
+}
+function extraAmount(rows, field) {
+  var seen = [];
+  for (var i = 0; i < rows.length; i++) {
+    var parsed = parseMoney(gv(rows[i], field));
+    if (parsed[1]) return [null, rows[i]];
+    if (parsed[0] !== null) seen.push(parsed[0]);
+  }
+  if (!seen.length) return [DEC_ZERO, null];
+  var keys = {};
+  seen.forEach(function (v) { keys[decKey(v)] = true; });
+  if (Object.keys(keys).length === 1) return [seen[0], null];
+  var total = DEC_ZERO;
+  seen.forEach(function (v) { total = decAdd(total, v); });
+  return [total, null];
+}
+function agingBucket(daysOverdue) {
+  if (daysOverdue <= 30) return "1-30";
+  if (daysOverdue <= 60) return "31-60";
+  if (daysOverdue <= 90) return "61-90";
+  return "90+";
+}
+
+function audit(rows, opts) {
+  var tol = opts.tolerance;
+  var asOf = opts.as_of;
+  var findings = [];
+  function add(sev, code, row, label, msg, fix) {
+    findings.push({ severity: sev, code: code, row: row,
+                    invoice: label, message: msg, fix: fix });
+  }
+  var hasLineColumns = LINE_FIELDS.some(function (f) {
+    return opts["has_" + f + "_column"];
+  });
+  var built = buildInvoices(rows, hasLineColumns);
+  var invoices = built[0], excluded = built[1];
+  opts._invoices = invoices;
+  opts._excluded = excluded;
+  opts._has_line_columns = hasLineColumns;
+
+  var currencies = new Map();
+  invoices.forEach(function (inv) {
+    var cur = pyStrip(inv.values.currency || "").toUpperCase();
+    if (cur) currencies.set(cur, (currencies.get(cur) || 0) + 1);
+  });
+  var expectedCurrency =
+    pyStrip(opts.currency || "").toUpperCase() || null;
+  var primary = expectedCurrency;
+  if (!primary && currencies.size) {
+    var bestCount = -1;
+    currencies.forEach(function (count, cur) {
+      if (count > bestCount) { bestCount = count; primary = cur; }
+    });
+  }
+  opts._primary_currency = primary;
+
+  var byNumber = new Map();
+  invoices.forEach(function (inv) {
+    if (inv.number) {
+      var key = inv.number.toLowerCase();
+      if (!byNumber.has(key)) byNumber.set(key, []);
+      byNumber.get(key).push(inv);
+    }
+  });
+  byNumber.forEach(function (group) {
+    if (group.length < 2) return;
+    var first = group[0];
+    group.slice(1).forEach(function (extra) {
+      var label = invoiceLabel(extra.number, extra.first_row);
+      add("error", "duplicate_invoice_number", extra.first_row, label,
+          "Invoice number " + extra.number + " already appears " +
+          "starting on row " + first.first_row + "; counting both " +
+          "double counts the sale and the receivable",
+          "Renumber or delete one copy in QuickBooks. If two " +
+          "exports were merged, deduplicate on invoice number " +
+          "before booking.");
+      var differing = [];
+      ["customer", "invoice_date", "total", "open_balance",
+       "status"].forEach(function (field) {
+        var a = first.values[field] || "";
+        var b = extra.values[field] || "";
+        var probeA = {}, probeB = {};
+        probeA[field] = a;
+        probeB[field] = b;
+        if (a && b &&
+            signatureValue(probeA, field) !==
+              signatureValue(probeB, field))
+          differing.push(field.replace(/_/g, " "));
+      });
+      if (differing.length) {
+        add("error", "duplicate_invoice_conflict", extra.first_row,
+            label,
+            "Duplicate invoice " + extra.number + " disagrees with " +
+            "row " + first.first_row + " on " + differing.join(", ") +
+            ", so the two copies are not the same invoice",
+            "Trust neither copy until it is checked in QuickBooks; " +
+            "a reused number with different amounts is how " +
+            "receivables get overstated.");
+      }
+    });
+  });
+
+  invoices.forEach(function (inv) {
+    var values = inv.values;
+    var row = inv.first_row;
+    var label = invoiceLabel(inv.number, row);
+    var txnType = pyStrip(values.txn_type || "");
+    var isCredit = txnType.toLowerCase().indexOf("credit") >= 0;
+    var statusRaw = values.status || "";
+    var status = opts.has_status_column
+      ? canonicalStatus(statusRaw) : null;
+    var customer = values.customer || "";
+    var currency = pyStrip(values.currency || "").toUpperCase();
+
+    inv.rows.forEach(function (r) {
+      if (r._extra_cells) {
+        add("error", "bad_row", r._row, label,
+            "Row has " + r._extra_cells + " more cell(s) than the " +
+            "header; an unquoted comma has shifted the columns",
+            "Quote fields that contain commas, for example the " +
+            "customer name, and re-export.");
+      }
+    });
+
+    if (!inv.number) {
+      add("error", "missing_invoice_number", row, label,
+          "Invoice has no invoice number",
+          "Without the number this invoice cannot be matched to a " +
+          "payment or deduplicated; re-export with the number " +
+          "column filled.");
+    }
+    if (txnType && !isCredit &&
+        ["invoice", "invoices", "sales invoice"]
+          .indexOf(txnType.toLowerCase()) < 0) {
+      add("warning", "unknown_transaction_type", row, label,
+          "Transaction type " + pyRepr(txnType) + " is not Invoice " +
+          "or Credit Memo, so this row was audited as an invoice",
+          "Check the export filter. Payment, bill and sales " +
+          "receipt rows are excluded automatically; anything else " +
+          "may not belong in an invoices export.");
+    }
+    if (opts.has_customer_column && !customer) {
+      add("error", "missing_customer", row, label,
+          "Invoice has no customer",
+          "An invoice with no customer cannot be chased or aged by " +
+          "customer; assign the customer in QuickBooks before " +
+          "booking the receivable.");
+    }
+
+    var invoiceDate = null;
+    if (values.invoice_date) {
+      invoiceDate = parseDate(values.invoice_date);
+      if (invoiceDate === null) {
+        add("error", "invalid_invoice_date", row, label,
+            "Invoice date " + pyRepr(values.invoice_date) +
+            " is not a date this tool can read",
+            "Export ISO dates (2026-12-01) or the standard " +
+            "QuickBooks date spelling so the invoice lands in the " +
+            "right period.");
+      }
+    } else if (opts.has_invoice_date_column) {
+      add("warning", "missing_invoice_date", row, label,
+          "Invoice has no invoice date",
+          "Without a date the invoice drops out of aging and " +
+          "period summaries; fill the date in QuickBooks.");
+    }
+    var dueDate = null;
+    if (values.due_date) {
+      dueDate = parseDate(values.due_date);
+      if (dueDate === null) {
+        add("error", "invalid_due_date", row, label,
+            "Due date " + pyRepr(values.due_date) +
+            " is not a date this tool can read",
+            "Export ISO dates (2026-12-31) or the standard " +
+            "QuickBooks date spelling; an unreadable due date " +
+            "hides an overdue invoice.");
+      }
+    }
+    var termsRaw = values.terms || "";
+    var impliedDays = termsDays(termsRaw);
+    var impliedDue = null;
+    if (invoiceDate !== null && impliedDays !== null)
+      impliedDue = addDays(invoiceDate, impliedDays);
+    var effectiveDue = dueDate || impliedDue;
+
+    var unpaid = ["paid", "voided", "deleted"].indexOf(status) < 0 &&
+      !isCredit;
+    if (opts.has_due_date_column && unpaid && !values.due_date) {
+      var note = impliedDue
+        ? " Terms imply " + isoDate(impliedDue) + "." : "";
+      add("warning", "missing_due_date", row, label,
+          "Unpaid invoice has no due date." + note,
+          "Set the due date (or terms that imply one) so the " +
+          "invoice ages and reminders fire on time.");
+    }
+    if (opts.has_terms_column && unpaid && !termsRaw) {
+      add("warning", "missing_terms", row, label,
+          "Unpaid invoice has no payment terms",
+          "Terms drive the due date and the customer conversation; " +
+          "set Net 30 or the agreed terms on the invoice.");
+    }
+    if (dueDate !== null && invoiceDate !== null) {
+      if (dueDate.days < invoiceDate.days) {
+        add("error", "due_before_invoice_date", row, label,
+            "Due date " + isoDate(dueDate) + " is before the " +
+            "invoice date " + isoDate(invoiceDate),
+            "One of the two dates is wrong. A due date before the " +
+            "invoice date makes the invoice look overdue the day " +
+            "it is issued.");
+      } else if (impliedDue !== null &&
+                 dueDate.days !== impliedDue.days) {
+        add("warning", "terms_due_mismatch", row, label,
+            "Terms " + pyRepr(termsRaw) + " imply a due date of " +
+            isoDate(impliedDue) + " but the due date is " +
+            isoDate(dueDate),
+            "QuickBooks sets the due date from terms unless it was " +
+            "overridden. Confirm the override was agreed with the " +
+            "customer.");
+      }
+    }
+    if (invoiceDate !== null && invoiceDate.days > asOf.days) {
+      add("warning", "future_dated_invoice", row, label,
+          "Invoice date " + isoDate(invoiceDate) + " is after the " +
+          "as-of date " + isoDate(asOf),
+          "A future-dated invoice inflates this period. Confirm it " +
+          "was not dated ahead by mistake, or move it to the " +
+          "period it belongs to.");
+    }
+
+    if (opts.has_status_column && !isCredit) {
+      if (!statusRaw) {
+        add("warning", "missing_status", row, label,
+            "Invoice has no status",
+            "Status decides whether the balance is chased. " +
+            "Re-export with the status column filled.");
+      } else if (status === null) {
+        add("warning", "unknown_status", row, label,
+            "Status " + pyRepr(statusRaw) + " is not a QuickBooks " +
+            "invoice status this tool knows",
+            "Check for a renamed or custom status. Paid, Open, " +
+            "Overdue, Partially Paid, Voided and Deleted are " +
+            "understood.");
+      }
+    }
+
+    var totalParsed = parseMoney(values.total);
+    var total = totalParsed[0], totalErr = totalParsed[1];
+    if (totalErr) {
+      add("error", "invalid_total", row, label,
+          "Total " + pyRepr(values.total || "") +
+          " is not a plain number (" +
+          totalErr.replace(/_/g, " ") + ")",
+          "Export raw numbers. A currency symbol and thousands " +
+          "separators are fine; letters and comma decimals are not.");
+    } else if (total === null) {
+      add("error", "missing_total", row, label,
+          "Invoice has no total",
+          "An invoice with no total cannot be booked or matched to " +
+          "a payment; re-export the full invoice list.");
+    }
+    var openParsed = parseMoney(values.open_balance);
+    var openBalance = openParsed[0], openErr = openParsed[1];
+    if (openErr) {
+      add("error", "invalid_open_balance", row, label,
+          "Open balance " + pyRepr(values.open_balance || "") +
+          " is not a plain number (" +
+          openErr.replace(/_/g, " ") + ")",
+          "Export raw numbers. A currency symbol and thousands " +
+          "separators are fine; letters and comma decimals are not.");
+    } else if (openBalance === null &&
+               opts.has_open_balance_column && !isCredit) {
+      add("warning", "missing_open_balance", row, label,
+          "Invoice has no open balance",
+          "Write 0.00 for a settled invoice. A blank balance hides " +
+          "whether money is still owed.");
+    }
+    inv._total = total;
+    inv._open = openBalance;
+    inv._status = status;
+    inv._customer = customer;
+    inv._currency = currency;
+    inv._invoice_date = invoiceDate;
+    inv._due_date = effectiveDue;
+    inv._is_credit = isCredit;
+
+    if (total !== null && !isCredit) {
+      if (decCmp(total, decNeg(tol)) < 0) {
+        add("error", "negative_total", row, label,
+            "Invoice total is negative: " + moneyStr(total) +
+            ". That is a credit memo wearing an invoice number",
+            "Book it as a credit memo so sales and receivables are " +
+            "not understated, or fix the sign if it was typed " +
+            "backwards.");
+      } else if (decCmp(decAbs(total), tol) <= 0 &&
+                 status !== "voided" && status !== "deleted") {
+        add("warning", "zero_total", row, label,
+            "Invoice total is zero",
+            "A zero invoice is usually a placeholder, a fully " +
+            "discounted sale or a void that was never voided. " +
+            "Confirm it should exist.");
+      }
+    }
+    if (openBalance !== null && !isCredit) {
+      if (decCmp(openBalance, decNeg(tol)) < 0) {
+        add("error", "negative_open_balance", row, label,
+            "Open balance is negative: " + moneyStr(openBalance) +
+            ", so the customer has overpaid or a credit is " +
+            "unapplied",
+            "Apply the credit or refund the overpayment; a " +
+            "negative receivable understates what is owed.");
+      }
+      if (total !== null && decCmp(total, tol) > 0 &&
+          decCmp(decSub(openBalance, total), tol) > 0) {
+        add("error", "open_balance_exceeds_total", row, label,
+            "Open balance " + moneyStr(openBalance) +
+            " is more than the invoice total " + moneyStr(total),
+            "More is owed than was invoiced. Check for a payment " +
+            "applied to the wrong invoice or an edited total.");
+      }
+    }
+
+    if (openBalance !== null && !isCredit) {
+      if (status === "paid" && decCmp(openBalance, tol) > 0) {
+        add("error", "paid_with_open_balance", row, label,
+            "Status is Paid but the open balance is " +
+            moneyStr(openBalance),
+            "Either the payment is short or the status was flipped " +
+            "by hand. Chase the balance or correct the status " +
+            "before closing the period.");
+      }
+      if (["open", "overdue", "partially_paid"].indexOf(status) >= 0 &&
+          decCmp(decAbs(openBalance), tol) <= 0) {
+        add("error", "open_with_zero_balance", row, label,
+            "Status is " + statusRaw +
+            " but the open balance is zero",
+            "The invoice looks settled but still counts as open. " +
+            "Mark it Paid so aging and reminders stop chasing it.");
+      }
+      if (status === "partially_paid" && total !== null &&
+          decCmp(total, tol) > 0 &&
+          decCmp(decAbs(decSub(openBalance, total)), tol) <= 0) {
+        add("warning", "partial_but_nothing_paid", row, label,
+            "Status is Partially Paid but the full total " +
+            moneyStr(total) + " is still open",
+            "No payment has landed against this invoice. Check the " +
+            "payment was applied to this invoice and not a " +
+            "namesake.");
+      }
+      if ((status === "voided" || status === "deleted") &&
+          decCmp(openBalance, tol) > 0) {
+        add("error", status + "_with_balance", row, label,
+            "Status is " + statusRaw +
+            " but the open balance is " + moneyStr(openBalance),
+            "A " + status + " invoice should carry no balance. The " +
+            "receivable is overstated until the balance is cleared.");
+      }
+      if ((status === "voided" || status === "deleted") &&
+          total !== null && decCmp(total, tol) > 0) {
+        add("warning", status + "_with_total", row, label,
+            "Status is " + statusRaw +
+            " but the total is still " + moneyStr(total),
+            "QuickBooks zeroes a voided invoice total. A surviving " +
+            "total usually means the export was edited or the void " +
+            "did not complete.");
+      }
+    }
+
+    if (opts.has_paid_amount_column) {
+      var paidParsed = parseMoney(values.paid_amount);
+      var paid = paidParsed[0], paidErr = paidParsed[1];
+      if (paidErr) {
+        add("error", "invalid_paid_amount", row, label,
+            "Amount paid " + pyRepr(values.paid_amount || "") +
+            " is not a plain number (" +
+            paidErr.replace(/_/g, " ") + ")",
+            "Export raw numbers with no letters or comma decimals.");
+      } else if (paid !== null && total !== null &&
+                 openBalance !== null &&
+                 status !== "voided" && status !== "deleted" &&
+                 decCmp(decAbs(decSub(decSub(total, paid),
+                                      openBalance)), tol) > 0) {
+        add("error", "paid_balance_mismatch", row, label,
+            "Total " + moneyStr(total) + " minus amount paid " +
+            moneyStr(paid) + " leaves " +
+            moneyStr(decSub(total, paid)) +
+            ", but the open balance is " + moneyStr(openBalance),
+            "A payment, credit or discount is applied somewhere it " +
+            "does not show. Reconcile the invoice before trusting " +
+            "the balance.");
+      }
+    }
+
+    if (opts.has_currency_column && !isCredit) {
+      if (!currency) {
+        add("warning", "missing_currency", row, label,
+            "Invoice has no currency",
+            "Amounts without a currency cannot be added to the " +
+            "receivable total safely.");
+      } else if (!CURRENCY_RE.test(currency)) {
+        add("warning", "invalid_currency", row, label,
+            "Currency " + pyRepr(values.currency || "") +
+            " is not a three letter code",
+            "Use the ISO code QuickBooks writes, for example USD " +
+            "or EUR.");
+      } else if (expectedCurrency && currency !== expectedCurrency) {
+        add("error", "currency_mismatch", row, label,
+            "Invoice currency " + currency +
+            " differs from the expected currency " +
+            expectedCurrency,
+            "Either this invoice belongs to another currency ledger " +
+            "or the currency was set wrong. It is excluded from " +
+            "the summary totals.");
+      } else if (primary && currency !== primary) {
+        add("warning", "currency_mixing", row, label,
+            "Invoice currency " + currency +
+            " differs from the file currency " + primary +
+            ", so its amounts are excluded from the summary totals",
+            "Adding currencies together overstates the receivable. " +
+            "Report this invoice in its own currency or convert it " +
+            "at a stated rate.");
+      }
+    }
+
+    var owing = unpaid && openBalance !== null &&
+      decCmp(openBalance, tol) > 0;
+    if (owing && effectiveDue !== null) {
+      if (effectiveDue.days < asOf.days) {
+        var days = asOf.days - effectiveDue.days;
+        add("warning", "overdue_invoice", row, label,
+            "Open balance " + moneyStr(openBalance) + " was due " +
+            isoDate(effectiveDue) + ", " + days + " day(s) before " +
+            isoDate(asOf) + " (aging bucket " + agingBucket(days) +
+            ")" + (status === "open"
+              ? " but the status still says " + statusRaw : ""),
+            "Chase it now while the work is fresh; older buckets " +
+            "collect worse. Confirm the customer received the " +
+            "invoice first.");
+      } else if (status === "overdue") {
+        add("warning", "overdue_status_not_due", row, label,
+            "Status is Overdue but the due date " +
+            isoDate(effectiveDue) + " has not passed as of " +
+            isoDate(asOf),
+            "The status is stale or the due date was extended. Fix " +
+            "one so reminders and aging agree.");
+      }
+    }
+    if (owing && invoiceDate !== null) {
+      var age = asOf.days - invoiceDate.days;
+      if (BigInt(age) > opts.stale_days) {
+        add("warning", "stale_open_invoice", row, label,
+            "Invoice dated " + isoDate(invoiceDate) +
+            " is still open " + age + " day(s) later, past the " +
+            opts.stale_days.toString() +
+            " day stale threshold, with " +
+            moneyStr(openBalance) + " owing",
+            "Very old open invoices are often paid, disputed or " +
+            "uncollectible in disguise. Resolve it or write it off " +
+            "deliberately.");
+      }
+    }
+
+    if (hasLineColumns && !isCredit) auditLines(inv, opts, add);
+  });
+
+  var openByCustomer = new Map();
+  var firstRowByCustomer = new Map();
+  var totalOpenAll = DEC_ZERO;
+  invoices.forEach(function (inv) {
+    if (inv._is_credit) return;
+    if (["paid", "voided", "deleted"].indexOf(inv._status) >= 0)
+      return;
+    if (primary && inv._currency && inv._currency !== primary)
+      return;
+    var balance = inv._open;
+    var customer = inv._customer || "";
+    if (balance === null || balance === undefined ||
+        decCmp(balance, tol) <= 0) return;
+    totalOpenAll = decAdd(totalOpenAll, balance);
+    if (!customer) return;
+    openByCustomer.set(customer,
+      decAdd(openByCustomer.has(customer)
+        ? openByCustomer.get(customer) : DEC_ZERO, balance));
+    if (!firstRowByCustomer.has(customer))
+      firstRowByCustomer.set(customer, inv.first_row);
+  });
+  var totalOpen = totalOpenAll;
+  opts._open_by_customer = openByCustomer;
+  if (openByCustomer.size >= 3 && decCmp(totalOpen, tol) > 0) {
+    var topCustomer = null, topAmount = null;
+    openByCustomer.forEach(function (amount, customer) {
+      if (topAmount === null || decCmp(amount, topAmount) > 0) {
+        topCustomer = customer;
+        topAmount = amount;
+      }
+    });
+    var share = decDiv(decMul(topAmount, decMake(1, 100n, 0)),
+                       totalOpen);
+    if (decCmp(share, opts.concentration_threshold) > 0) {
+      add("warning", "customer_concentration",
+          firstRowByCustomer.get(topCustomer), topCustomer,
+          "Customer " + topCustomer + " owes " +
+          moneyStr(topAmount) + " of the " + moneyStr(totalOpen) +
+          " open balance, " +
+          decFormatF(decQuantize(share, -1)) +
+          " percent, above the " +
+          decFormatF(opts.concentration_threshold) +
+          " percent threshold",
+          "One customer carrying the receivable is a cash-flow " +
+          "risk. Tighten their terms or collect a deposit before " +
+          "the next invoice.");
+    }
+  }
+
+  findings.sort(function (a, b) {
+    if (a.row !== b.row) return a.row - b.row;
+    var sev = cmpPyStr(a.severity, b.severity);
+    if (sev !== 0) return sev;
+    return cmpPyStr(a.code, b.code);
+  });
+  return findings;
+}
+function auditLines(inv, opts, add) {
+  var tol = opts.tolerance;
+  var label = invoiceLabel(inv.number, inv.first_row);
+  var lineTotal = DEC_ZERO;
+  var computable = 0, incomplete = 0;
+  var seenLines = new Map();
+  inv.rows.forEach(function (r) {
+    var row = r._row;
+    var item = pyStrip(gv(r, "item"));
+    var qtyParsed = parseQuantity(gv(r, "quantity"));
+    var qty = qtyParsed[0], qtyErr = qtyParsed[1];
+    var rateParsed = parseMoney(gv(r, "rate"));
+    var rate = rateParsed[0], rateErr = rateParsed[1];
+    var amountParsed = parseMoney(gv(r, "line_amount"));
+    var amount = amountParsed[0], amountErr = amountParsed[1];
+    if (qtyErr) {
+      add("error", "invalid_quantity", row, label,
+          "Quantity " + pyRepr(pyStrip(gv(r, "quantity"))) +
+          " is not a plain number (" +
+          qtyErr.replace(/_/g, " ") + ")",
+          "Export raw numbers with no units or comma decimals in " +
+          "the quantity column.");
+    }
+    if (rateErr) {
+      add("error", "invalid_rate", row, label,
+          "Rate " + pyRepr(pyStrip(gv(r, "rate"))) +
+          " is not a plain number (" +
+          rateErr.replace(/_/g, " ") + ")",
+          "Export raw numbers. A currency symbol and thousands " +
+          "separators are fine.");
+    }
+    if (amountErr) {
+      add("error", "invalid_line_amount", row, label,
+          "Line amount " + pyRepr(pyStrip(gv(r, "line_amount"))) +
+          " is not a plain number (" +
+          amountErr.replace(/_/g, " ") + ")",
+          "Export raw numbers. A currency symbol and thousands " +
+          "separators are fine.");
+    }
+    if (qty !== null && decCmp(qty, DEC_ZERO) < 0) {
+      add("warning", "negative_quantity", row, label,
+          "Line quantity is negative: " +
+          decFormatF(decNormalize(qty)),
+          "A negative quantity is a return or a credit line. " +
+          "Confirm it is not a typed sign error.");
+    }
+    if (qty !== null && decCmp(qty, DEC_ZERO) === 0 && item) {
+      add("warning", "zero_quantity", row, label,
+          "Line for " + pyRepr(item) + " has zero quantity",
+          "A zero quantity line bills nothing. Remove it or fix " +
+          "the quantity before sending.");
+    }
+    if (rate !== null && decCmp(rate, DEC_ZERO) < 0) {
+      add("warning", "negative_rate", row, label,
+          "Line rate is negative: " + moneyStr(rate),
+          "Discounts belong in the discount field, not a negative " +
+          "rate, so sales by item stays readable.");
+    }
+    if (amount !== null && !item && opts.has_item_column) {
+      add("warning", "missing_item", row, label,
+          "Line amount " + moneyStr(amount) +
+          " has no product or service",
+          "Unnamed lines cannot be reported by item and confuse " +
+          "customers. Name the product or service.");
+    }
+    if (qty !== null && rate !== null && amount !== null) {
+      var expected = decMul(qty, rate);
+      if (decCmp(decAbs(decSub(amount, expected)), tol) > 0) {
+        add("error", "line_amount_mismatch", row, label,
+            "Line amount " + moneyStr(amount) +
+            " does not equal quantity " +
+            decFormatF(decNormalize(qty)) + " times rate " +
+            moneyStr(rate) + " (expected " + moneyStr(expected) +
+            ")",
+            "One of the three numbers was edited after the line " +
+            "was priced. Fix the line in QuickBooks, not just the " +
+            "total.");
+      }
+    }
+    var lineValue = amount;
+    if (lineValue === null && qty !== null && rate !== null)
+      lineValue = decMul(qty, rate);
+    if (lineValue !== null) {
+      lineTotal = decAdd(lineTotal, lineValue);
+      computable += 1;
+    } else if (item || qty !== null || rate !== null) {
+      incomplete += 1;
+      add("warning", "incomplete_line", row, label,
+          "Line " + pyRepr(item || "(unnamed)") +
+          " has no amount and cannot be priced from quantity " +
+          "and rate",
+          "Fill the line amount, or both quantity and rate, so " +
+          "the line can be checked against the invoice total.");
+    }
+    var key = item.toLowerCase() + "\u0000" +
+      (qty !== null ? decFormatF(decNormalize(qty)) : "") + "\u0000" +
+      (rate !== null ? moneyStr(rate) : "") + "\u0000" +
+      (amount !== null ? moneyStr(amount) : "");
+    if (item && seenLines.has(key)) {
+      add("warning", "duplicate_line_item", row, label,
+          "Line " + pyRepr(item) + " repeats the line on row " +
+          seenLines.get(key) +
+          " exactly (same quantity, rate and amount)",
+          "Identical lines can be legitimate, but this is also " +
+          "how a line gets billed twice. Confirm both lines were " +
+          "delivered.");
+    } else if (item) {
+      seenLines.set(key, row);
+    }
+  });
+
+  var total = inv._total;
+  if (total === null || total === undefined || computable === 0 ||
+      incomplete) return;
+  var taxPair = opts.has_tax_column
+    ? extraAmount(inv.rows, "tax") : [DEC_ZERO, null];
+  var discountPair = opts.has_discount_column
+    ? extraAmount(inv.rows, "discount") : [DEC_ZERO, null];
+  var shippingPair = opts.has_shipping_column
+    ? extraAmount(inv.rows, "shipping") : [DEC_ZERO, null];
+  var extras = [["tax", taxPair[1]], ["discount", discountPair[1]],
+                ["shipping", shippingPair[1]]];
+  for (var i = 0; i < extras.length; i++) {
+    var field = extras[i][0], errRow = extras[i][1];
+    if (errRow !== null) {
+      add("error", "invalid_" + field, errRow._row, label,
+          field.charAt(0).toUpperCase() + field.slice(1) + " " +
+          pyRepr(pyStrip(gv(errRow, field))) +
+          " is not a plain number",
+          "Export raw numbers with no letters or comma decimals.");
+      return;
+    }
+  }
+  var tax = taxPair[0], discount = discountPair[0],
+      shipping = shippingPair[0];
+  var expected = decSub(decAdd(decAdd(lineTotal, tax), shipping),
+                        discount);
+  if (decCmp(decAbs(decSub(total, expected)), tol) > 0) {
+    var parts = "line items sum to " + moneyStr(lineTotal);
+    if (decCmp(tax, DEC_ZERO) !== 0)
+      parts += " plus tax " + moneyStr(tax);
+    if (decCmp(shipping, DEC_ZERO) !== 0)
+      parts += " plus shipping " + moneyStr(shipping);
+    if (decCmp(discount, DEC_ZERO) !== 0)
+      parts += " minus discount " + moneyStr(discount);
+    add("error", "line_total_mismatch", inv.first_row, label,
+        "Invoice total " + moneyStr(total) +
+        " does not match its lines: " + parts + ", expected " +
+        moneyStr(expected) + " (off by " +
+        moneyStr(decSub(total, expected)) + ")",
+        "A line was added, removed or repriced after the total " +
+        "was set, or tax and discount are missing from the " +
+        "export. The customer was billed the total, so fix the " +
+        "lines to match reality.");
+  }
+}
+
+function counterMostCommon(items) {
+  var counts = new Map();
+  items.forEach(function (item) {
+    counts.set(item, (counts.get(item) || 0) + 1);
+  });
+  var pairs = Array.from(counts.entries())
+    .sort(function (a, b) { return b[1] - a[1]; });
+  var out = new Map();
+  pairs.forEach(function (pair) { out.set(pair[0], pair[1]); });
+  return out;
+}
+function summarize(rows, findings, opts) {
+  var invoices = opts._invoices || [];
+  var excluded = opts._excluded || [];
+  var errors = findings.filter(function (f) {
+    return f.severity === "error";
+  });
+  var warnings = findings.filter(function (f) {
+    return f.severity === "warning";
+  });
+  var denom = Math.max(invoices.length, 1);
+  var health = Math.max(0, 100 - Math.floor(
+    (100 * errors.length + 20 * warnings.length) / denom));
+  var asOf = opts.as_of;
+  var tol = opts.tolerance;
+  var primary = opts._primary_currency || null;
+  var currencies = counterMostCommon(invoices.map(function (inv) {
+    return inv._currency || "(none)";
+  }));
+  var statuses = counterMostCommon(invoices.map(function (inv) {
+    return inv._status || "unknown";
+  }));
+  function inPrimary(inv) {
+    return !primary || !inv._currency || inv._currency === primary;
+  }
+  var totalInvoiced = DEC_ZERO;
+  invoices.forEach(function (inv) {
+    if (inv._total !== null && inv._total !== undefined &&
+        inPrimary(inv) &&
+        inv._status !== "voided" && inv._status !== "deleted")
+      totalInvoiced = decAdd(totalInvoiced, inv._total);
+  });
+  var openInvoices = invoices.filter(function (inv) {
+    return !inv._is_credit &&
+      ["paid", "voided", "deleted"].indexOf(inv._status) < 0 &&
+      inv._open !== null && inv._open !== undefined &&
+      decCmp(inv._open, tol) > 0 && inPrimary(inv);
+  });
+  var totalOpen = DEC_ZERO;
+  openInvoices.forEach(function (inv) {
+    totalOpen = decAdd(totalOpen, inv._open);
+  });
+  var overdue = openInvoices.filter(function (inv) {
+    return inv._due_date !== null && inv._due_date !== undefined &&
+      inv._due_date.days < asOf.days;
+  });
+  var overdueTotal = DEC_ZERO;
+  overdue.forEach(function (inv) {
+    overdueTotal = decAdd(overdueTotal, inv._open);
+  });
+  var bucketNames = ["current", "1-30", "31-60", "61-90", "90+",
+                     "no due date"];
+  var buckets = new Map();
+  bucketNames.forEach(function (name) {
+    buckets.set(name, { invoices: 0, amount: DEC_ZERO });
+  });
+  openInvoices.forEach(function (inv) {
+    var due = inv._due_date;
+    var name;
+    if (due === null || due === undefined) name = "no due date";
+    else if (due.days >= asOf.days) name = "current";
+    else name = agingBucket(asOf.days - due.days);
+    var data = buckets.get(name);
+    data.invoices += 1;
+    data.amount = decAdd(data.amount, inv._open);
+  });
+  var aging = new Map();
+  buckets.forEach(function (data, name) {
+    aging.set(name, { invoices: data.invoices,
+                      amount: moneyStr(data.amount) });
+  });
+
+  var openByCustomer = opts._open_by_customer || new Map();
+  var topCustomers = Array.from(openByCustomer.entries())
+    .sort(function (a, b) {
+      var byAmount = decCmp(b[1], a[1]);
+      return byAmount !== 0 ? byAmount : cmpPyStr(a[0], b[0]);
+    }).slice(0, 5).map(function (pair) {
+      var share = decCmp(totalOpen, tol) > 0
+        ? decDiv(decMul(pair[1], decMake(1, 100n, 0)), totalOpen)
+        : DEC_ZERO;
+      return {
+        customer: pair[0],
+        open_balance: moneyStr(pair[1]),
+        share_percent: decFormatF(decQuantize(share, -1))
+      };
+    });
+
+  var byMonth = new Map();
+  invoices.forEach(function (inv) {
+    if (inv._invoice_date && inPrimary(inv) &&
+        inv._status !== "voided" && inv._status !== "deleted") {
+      var key = monthKey(inv._invoice_date);
+      if (!byMonth.has(key)) byMonth.set(key, []);
+      byMonth.get(key).push(inv);
+    }
+  });
+  var perMonth = Array.from(byMonth.keys()).sort(cmpPyStr)
+    .map(function (month) {
+      var members = byMonth.get(month);
+      var invoiced = DEC_ZERO, open = DEC_ZERO;
+      members.forEach(function (inv) {
+        if (inv._total !== null && inv._total !== undefined)
+          invoiced = decAdd(invoiced, inv._total);
+        if (inv._open !== null && inv._open !== undefined &&
+            decCmp(inv._open, tol) > 0 &&
+            inv._status !== "paid" && inv._status !== "voided" &&
+            inv._status !== "deleted")
+          open = decAdd(open, inv._open);
+      });
+      return { month: month, invoices: members.length,
+               invoiced: moneyStr(invoiced),
+               open_balance: moneyStr(open) };
+    });
+
+  var byCode = counterMostCommon(findings.map(function (f) {
+    return f.code;
+  }));
+  return {
+    rows: rows.length,
+    invoices: invoices.length,
+    excluded_non_invoice_rows: excluded.length,
+    errors: errors.length,
+    warnings: warnings.length,
+    health_score: health,
+    as_of: isoDate(asOf),
+    primary_currency: primary,
+    currencies: currencies,
+    statuses: statuses,
+    total_invoiced: moneyStr(totalInvoiced),
+    total_open_balance: moneyStr(totalOpen),
+    overdue_invoices: overdue.length,
+    overdue_total: moneyStr(overdueTotal),
+    aging: aging,
+    top_customers_open: topCustomers,
+    per_month: perMonth,
+    findings_by_code: byCode
+  };
+}
+function renderText(summary, findings, opts) {
+  var lines = [];
+  lines.push("quickbooks-invoice-doctor " + VERSION);
+  lines.push("Rows: " + summary.rows +
+             "  Invoices: " + summary.invoices);
+  if (summary.excluded_non_invoice_rows) {
+    lines.push("Excluded non-invoice rows: " +
+               summary.excluded_non_invoice_rows);
+  }
+  lines.push("Health score: " + summary.health_score + "/100");
+  lines.push("Errors: " + summary.errors +
+             "  Warnings: " + summary.warnings);
+  lines.push("As of: " + summary.as_of);
+  lines.push("");
+  var cur = summary.primary_currency || "(none)";
+  lines.push("Primary currency: " + cur);
+  lines.push("Total invoiced: " + summary.total_invoiced +
+             "  Open balance: " + summary.total_open_balance +
+             "  Overdue: " + summary.overdue_invoices +
+             " invoice(s), " + summary.overdue_total);
+  lines.push("Aging of open balance (" + cur + "):");
+  ["current", "1-30", "31-60", "61-90", "90+", "no due date"]
+    .forEach(function (name) {
+      var data = summary.aging.get(name);
+      lines.push("  " + padRightCp(name, 12) + " " +
+                 data.invoices + " invoice(s)  " + data.amount);
+    });
+  if (summary.top_customers_open.length) {
+    lines.push("Top customers by open balance:");
+    summary.top_customers_open.forEach(function (entry) {
+      lines.push("  " + entry.customer + "  " +
+                 entry.open_balance + "  (" +
+                 entry.share_percent + " percent)");
+    });
+  }
+  if (summary.per_month.length) {
+    lines.push("");
+    lines.push("Per month (" + cur + "):");
+    summary.per_month.forEach(function (month) {
+      lines.push("  " + month.month + " invoices " +
+                 month.invoices + " invoiced " + month.invoiced +
+                 " open " + month.open_balance);
+    });
+  }
+  if (findings.length) {
+    lines.push("");
+    lines.push("Top fixes:");
+    Array.from(summary.findings_by_code.entries()).slice(0, 5)
+      .forEach(function (pair) {
+        lines.push("  " + pair[0] + " x" + pair[1]);
+      });
+    lines.push("");
+    lines.push("Findings:");
+    var grouped = new Map();
+    findings.forEach(function (f) {
+      var gkey = f.severity + "\u0000" + f.code;
+      if (!grouped.has(gkey))
+        grouped.set(gkey, { sev: f.severity, code: f.code,
+                            group: [] });
+      grouped.get(gkey).group.push(f);
+    });
+    var groups = Array.from(grouped.values()).sort(function (a, b) {
+      var ra = a.sev === "error" ? 0 : 1;
+      var rb = b.sev === "error" ? 0 : 1;
+      if (ra !== rb) return ra - rb;
+      if (a.group.length !== b.group.length)
+        return b.group.length - a.group.length;
+      return cmpPyStr(a.code, b.code);
+    });
+    groups.forEach(function (g) {
+      lines.push("[" + g.sev.toUpperCase() + "] " + g.code + " x" +
+                 g.group.length);
+      var shown = opts.verbose ? g.group
+                               : g.group.slice(0, opts.max_examples);
+      shown.forEach(function (f) {
+        var where = f.row ? "row " + f.row : "file";
+        lines.push("  " + where + " invoice " + f.invoice + ": " +
+                   f.message);
+        lines.push("    fix: " + f.fix);
+      });
+      if (g.group.length > shown.length) {
+        lines.push("  ... and " + (g.group.length - shown.length) +
+                   " more (use --verbose)");
+      }
+    });
+  } else {
+    lines.push("");
+    lines.push("No findings. This export reconciles.");
+  }
+  return lines.join("\n") + "\n";
+}
+function csvField(value) {
+  var s = String(value);
+  if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+function renderCsv(findings) {
+  var lines = [["severity", "code", "row", "invoice", "message",
+                "fix"].join(",")];
+  findings.forEach(function (f) {
+    lines.push([f.severity, f.code, f.row, f.invoice, f.message,
+                f.fix].map(csvField).join(","));
+  });
+  return lines.join("\r\n") + "\r\n";
+}
+function loadRows(inputText) {
+  var text = inputText.charCodeAt(0) === 0xFEFF
+    ? inputText.slice(1) : inputText;
+  // CPython csv raises on a bare CR inside an unquoted field when
+  // more content follows; mirror that as a fatal error.
+  var state = 0;
+  for (var ci = 0; ci < text.length; ci++) {
+    var ch = text[ci];
+    if (state === 2) {
+      if (ch === '"') state = 3;
+      continue;
+    }
+    if (state === 3) {
+      if (ch === '"') { state = 2; continue; }
+      state = 1;
+    }
+    if (ch === "\r") {
+      if (ci + 1 < text.length && text[ci + 1] !== "\n")
+        throw UsageError("could not parse CSV: new-line character " +
+          "seen in unquoted field - do you need to open the file " +
+          "with newline=''?");
+      state = 0;
+      continue;
+    }
+    if (ch === "\n" || ch === ",") { state = 0; continue; }
+    if (state === 0 && ch === '"') { state = 2; continue; }
+    state = 1;
+  }
+  var records = parseCsvRows(text);
+  records.forEach(function (r) {
+    r.forEach(function (f) {
+      if (cpLen(f) > 131072)
+        throw UsageError("could not parse CSV: field larger than " +
+                         "field limit (131072)");
+    });
+  });
+  if (!records.length) throw UsageError("file is empty");
+  var header = records[0].map(function (h) { return pyStrip(h); });
+  var normalized = header.map(normalizeHeader);
+  var colFor = {};
+  FIELD_HEADERS.forEach(function (pair) {
+    for (var i = 0; i < pair[1].length; i++) {
+      var idx = normalized.indexOf(pair[1][i]);
+      if (idx >= 0) { colFor[pair[0]] = idx; break; }
+    }
+  });
+  var missing = [];
+  if (!("invoice_no" in colFor)) missing.push("invoice number");
+  if (!("total" in colFor) && !("line_amount" in colFor))
+    missing.push("amount or total");
+  if (missing.length) {
+    throw UsageError("missing required column(s): " +
+      missing.join(", ") +
+      ". This does not look like a QuickBooks invoices export.");
+  }
+  var rows = [];
+  for (var i = 1; i < records.length; i++) {
+    var cells = records[i];
+    if (!cells.some(function (c) { return pyStrip(c) !== ""; }))
+      continue;
+    var first = cells.length ? pyStrip(cells[0]).toLowerCase() : "";
+    if (["total", "grand total", "totals"].indexOf(first) >= 0)
+      continue;
+    var record = { _row: i + 1,
+                   _extra_cells: Math.max(0,
+                     cells.length - header.length) };
+    Object.keys(colFor).forEach(function (field) {
+      var col = colFor[field];
+      record[field] = col < cells.length ? cells[col] : "";
+    });
+    rows.push(record);
+  }
+  return { rows: rows, colFor: colFor };
+}
+function pickOption(options, names) {
+  for (var i = 0; i < names.length; i++) {
+    if (options[names[i]] !== undefined) return options[names[i]];
+  }
+  return undefined;
+}
+function parsePyInt(value) {
+  var t = normalizeDigits(pyStrip(String(value)));
+  if (!/^[+-]?\d(?:_?\d)*$/.test(t)) return null;
+  return BigInt(t.replace(/_/g, ""));
+}
+function decimalOption(value, flag, defaultText) {
+  if (value === undefined || value === null || value === "")
+    return decParse(defaultText);
+  var parsed = decParse(String(value));
+  if (parsed === null) {
+    throw new Error("argument " + flag + ": not a number: " +
+                    pyRepr(String(value)));
+  }
+  return parsed;
+}
+function buildRun(inputText, options) {
+  var format = options.format || "text";
+  if (["text", "json", "csv"].indexOf(format) < 0) {
+    throw new Error("argument --format: invalid choice: " +
+      pyRepr(String(format)) + " (choose from 'text', 'json', 'csv')");
+  }
+  if (options.json) format = "json";
+  var failOn = pickOption(options, ["failOn", "fail_on"]);
+  if (failOn !== undefined && failOn !== null && failOn !== "" &&
+      ["error", "warning", "never"].indexOf(failOn) < 0) {
+    throw new Error("argument --fail-on: invalid choice: " +
+      pyRepr(String(failOn)) +
+      " (choose from 'error', 'warning', 'never')");
+  }
+  var asOfRaw = pickOption(options, ["asOf", "as_of"]);
+  var asOf = null;
+  if (asOfRaw !== undefined && asOfRaw !== null && asOfRaw !== "") {
+    asOf = parseDate(String(asOfRaw));
+    if (asOf === null) {
+      throw new Error("argument --as-of: not a date: " +
+        pyRepr(String(asOfRaw)) + " (use YYYY-MM-DD)");
+    }
+  }
+  var toleranceRaw = options.tolerance;
+  var tolerance = decimalOption(toleranceRaw, "--tolerance", "0.01");
+  if (decCmp(tolerance, DEC_ZERO) < 0) {
+    throw new Error("argument --tolerance: must not be negative: " +
+                    pyRepr(String(toleranceRaw)));
+  }
+  var staleRaw = pickOption(options, ["staleDays", "stale_days"]);
+  var staleDays = 90n;
+  if (staleRaw !== undefined && staleRaw !== null && staleRaw !== "") {
+    staleDays = parsePyInt(staleRaw);
+    if (staleDays === null) {
+      throw new Error("argument --stale-days: not a whole number: " +
+                      pyRepr(String(staleRaw)));
+    }
+    if (staleDays < 0n) {
+      throw new Error("argument --stale-days: must not be " +
+        "negative: " + pyRepr(String(staleRaw)));
+    }
+  }
+  var concRaw = pickOption(options,
+    ["concentrationThreshold", "concentration_threshold"]);
+  var concentration = decimalOption(concRaw,
+    "--concentration-threshold", "50");
+  if (decCmp(concentration, DEC_ZERO) < 0 ||
+      decCmp(concentration, decMake(1, 100n, 0)) > 0) {
+    throw new Error("argument --concentration-threshold: must be " +
+      "between 0 and 100: " + pyRepr(String(concRaw)));
+  }
+  var maxRaw = pickOption(options, ["maxExamples", "max_examples"]);
+  var maxExamples = 3;
+  if (maxRaw !== undefined && maxRaw !== null && maxRaw !== "") {
+    var parsedMax = parsePyInt(maxRaw);
+    if (parsedMax === null) {
+      throw new Error("argument --max-examples: not a whole " +
+        "number: " + pyRepr(String(maxRaw)));
+    }
+    if (parsedMax < 0n) {
+      throw new Error("argument --max-examples: must not be " +
+        "negative: " + pyRepr(String(maxRaw)));
+    }
+    maxExamples = parsedMax > 1000000000n
+      ? 1000000000 : Number(parsedMax);
+  }
+  var loaded = loadRows(
+    inputText === undefined || inputText === null ? ""
+                                                  : String(inputText));
+  if (asOf === null) {
+    var now = new Date();
+    asOf = makeDate(now.getFullYear(), now.getMonth() + 1,
+                    now.getDate());
+  }
+  var opts = {
+    verbose: !!options.verbose,
+    max_examples: maxExamples,
+    as_of: asOf,
+    tolerance: tolerance,
+    stale_days: staleDays,
+    concentration_threshold: concentration,
+    currency: options.currency === undefined ||
+              options.currency === null
+      ? null : String(options.currency)
+  };
+  FIELD_HEADERS.forEach(function (pair) {
+    opts["has_" + pair[0] + "_column"] = pair[0] in loaded.colFor;
+  });
+  var findings = audit(loaded.rows, opts);
+  var summary = summarize(loaded.rows, findings, opts);
+  return { format: format, findings: findings, summary: summary,
+           opts: opts };
+}
+// window.runTool(inputText, options): inputText is the QuickBooks
+// invoices CSV. Options mirror the CLI flags: format ("text",
+// "json" or "csv"), json, verbose, maxExamples, asOf, tolerance,
+// staleDays, concentrationThreshold and currency. Snake case
+// spellings of the option names are accepted too. check, strict
+// and failOn only set the CLI exit code, so they never change the
+// printed report. Fatal errors return a string starting with
+// "ERROR: ".
+window.runTool = function (inputText, options) {
+  options = options || {};
+  try {
+    var run = buildRun(inputText, options);
+    if (run.format === "json") {
+      return pyJson({
+        tool: "quickbooks-invoice-doctor", version: VERSION,
+        summary: run.summary,
+        findings: run.findings.map(function (f) {
+          return { severity: f.severity, code: f.code, row: f.row,
+                   invoice: f.invoice, message: f.message,
+                   fix: f.fix };
+        })
+      }, 0) + "\n";
+    }
+    if (run.format === "csv") return renderCsv(run.findings);
+    return renderText(run.summary, run.findings, run.opts);
+  } catch (e) {
+    return "ERROR: " + e.message + "\n";
+  }
+};
+</script>
+<script>
+var SAMPLE = "Invoice No.,Customer,Invoice Date,Due Date,Terms,Amount,Open Balance,Status,Currency,Product/Service,Quantity,Rate,Line Amount\n3001,Acme Corp,2026-09-01,2026-10-01,Net 30,3500.00,3500.00,Overdue,USD,Consulting,15,100.00,1500.00\n3001,Acme Corp,2026-09-01,2026-10-01,Net 30,3500.00,3500.00,Overdue,USD,Support,20,100.00,2000.00\n3002,Beta LLC,2026-12-01,2026-12-31,Net 30,600.00,600.00,Open,USD,Widget,2,200.00,400.00\n3002,Beta LLC,2026-12-01,2026-12-31,Net 30,600.00,600.00,Open,USD,Gadget,1,150.00,150.00\n3003,Gamma Inc,2026-11-20,2026-12-20,Net 30,450.00,450.00,Paid,USD,Service,1,450.00,450.00\n3004,Delta Co,2026-12-02,2027-01-01,Net 30,0.00,0.00,Open,USD,Free trial,1,0.00,0.00\n3005,,2026-12-03,2026-11-03,,200.00,200.00,Open,USD,Misc work,1,200.00,200.00\n3006,Epsilon Ltd,2026-12-04,2027-01-03,Net 30,-150.00,-150.00,Open,USD,Adjustment,1,-150.00,-150.00\n3007,Zeta Inc,2026-11-01,2026-12-01,Net 30,300.00,300.00,Voided,USD,Service,1,300.00,300.00\n3008,Eta GmbH,2026-12-05,2027-01-04,Net 30,800.00,800.00,Open,EUR,Service,1,800.00,800.00\n3001,Acme Corp,2026-12-06,2027-01-05,Net 30,1100.00,1100.00,Open,USD,Consulting,11,100.00,1100.00\n3009,Theta LLC,2026-12-25,2027-01-24,Net 30,700.00,700.00,Open,USD,Service,1,700.00,700.00\n3011,Iota Co,2026-08-15,,,550.00,550.00,Open,USD,Service,1,550.00,550.00\n3020,Nu Corp,2026-12-01,2026-12-31,Net 30,250.00,250.00,Open,USD,Service,1,250.00,250.00\n3021,Xi LLC,2026-12-02,2027-01-01,Net 30,300.00,300.00,Open,USD,Service,1,300.00,300.00\n3022,Omicron Inc,2026-12-03,2027-01-02,Net 30,350.00,350.00,Open,USD,Service,1,350.00,350.00\n3023,Pi Co,2026-12-04,2027-01-03,Net 30,400.00,400.00,Open,USD,Service,1,400.00,400.00\n3024,Rho Ltd,2026-12-05,2027-01-04,Net 30,300.00,300.00,Open,USD,Service,1,300.00,300.00\n3025,Sigma Corp,2026-12-06,2027-01-05,Net 30,250.00,250.00,Open,USD,Service,1,250.00,250.00\n3026,Tau LLC,2026-12-07,2027-01-06,Net 30,250.00,250.00,Open,USD,Service,1,250.00,250.00\n";
+var inputEl = document.getElementById("input");
+var outEl = document.getElementById("out");
+var formatEl = document.getElementById("opt-format");
+var asOfEl = document.getElementById("opt-as-of");
+var toleranceEl = document.getElementById("opt-tolerance");
+var staleDaysEl = document.getElementById("opt-stale-days");
+var concentrationEl = document.getElementById("opt-concentration");
+var currencyEl = document.getElementById("opt-currency");
+var maxEl = document.getElementById("opt-max");
+var verboseEl = document.getElementById("opt-verbose");
+var lastReport = "";
+document.getElementById("file").addEventListener("change", function (ev) {
+  var f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  var reader = new FileReader();
+  reader.onload = function () {
+    inputEl.value = String(reader.result || "");
+  };
+  reader.readAsText(f);
+});
+function currentOptions() {
+  return {
+    format: formatEl.value,
+    asOf: asOfEl.value === "" ? undefined : asOfEl.value,
+    tolerance: toleranceEl.value,
+    staleDays: staleDaysEl.value,
+    concentrationThreshold: concentrationEl.value,
+    currency: currencyEl.value === "" ? undefined : currencyEl.value,
+    maxExamples: maxEl.value,
+    verbose: verboseEl.checked
+  };
+}
+function runNow() {
+  try {
+    lastReport = window.runTool(inputEl.value, currentOptions());
+    outEl.textContent = lastReport;
+  } catch (e) {
+    lastReport = "ERROR: " + e.message + "\n";
+    outEl.textContent = lastReport;
+  }
+}
+function loadSample() {
+  inputEl.value = SAMPLE;
+  formatEl.value = "text";
+  asOfEl.value = "2026-12-16";
+  toleranceEl.value = "0.01";
+  staleDaysEl.value = "90";
+  concentrationEl.value = "50";
+  currencyEl.value = "";
+  maxEl.value = "3";
+  verboseEl.checked = false;
+}
+function downloadText(text, name) {
+  var blob = new Blob([text], { type: "text/plain" });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+document.getElementById("sample").addEventListener("click", function () {
+  loadSample();
+  runNow();
+});
+document.getElementById("run").addEventListener("click", runNow);
+document.getElementById("download").addEventListener("click", function () {
+  var text = lastReport || outEl.textContent;
+  downloadText(text, formatEl.value === "json"
+    ? "quickbooks-invoice-report.json"
+    : (formatEl.value === "csv" ? "quickbooks-invoice-report.csv"
+                                : "quickbooks-invoice-report.txt"));
+});
+loadSample();
+runNow();
+</script>
+</body>
+</html>

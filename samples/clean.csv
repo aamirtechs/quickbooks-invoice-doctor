@@ -1,0 +1,7 @@
+Invoice No.,Customer,Invoice Date,Due Date,Terms,Amount,Open Balance,Status,Currency,Product/Service,Quantity,Rate,Line Amount
+1001,Acme Corp,2026-12-01,2026-12-31,Net 30,300.00,300.00,Open,USD,Consulting,2,100.00,200.00
+1001,Acme Corp,2026-12-01,2026-12-31,Net 30,300.00,300.00,Open,USD,Hosting,1,100.00,100.00
+1002,Beta LLC,2026-11-15,2026-12-15,Net 30,500.00,0.00,Paid,USD,Support,5,100.00,500.00
+1003,Gamma Inc,2026-12-10,2027-01-09,Net 30,250.00,125.00,Partially Paid,USD,Setup,1,250.00,250.00
+1004,Delta Co,2026-12-05,2027-01-04,Net 30,400.00,400.00,Open,USD,Training,4,100.00,400.00
+1005,Epsilon Ltd,2026-12-12,2027-01-11,Net 30,350.00,350.00,Open,USD,Audit,1,350.00,350.00

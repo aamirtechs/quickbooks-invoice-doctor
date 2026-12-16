@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quickbooks-invoice-doctor"
+version = "1.0.0"
+description = "Offline auditor for a QuickBooks Online invoices CSV export: duplicate numbers, line items that do not sum to the total, paid invoices with an open balance, overdue aging, missing customers, due dates and terms, voided balances and currency mixing"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+
+[project.scripts]
+quickbooks-invoice-doctor = "quickbooks_invoice_doctor:main_entry"
+
+[tool.setuptools]
+py-modules = ["quickbooks_invoice_doctor"]
