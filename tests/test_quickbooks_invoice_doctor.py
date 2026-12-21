@@ -425,6 +425,45 @@ class TestInvoiceChecks(unittest.TestCase):
 
 
 class TestDateAndTermsChecks(unittest.TestCase):
+    def test_sent_lag_is_opt_in(self):
+        path = write_csv([base_row(**{"Sent Date": "2026-12-11"})],
+                         HEADER + ["Sent Date"])
+        self.addCleanup(os.unlink, path)
+        args = [path, "--json", "--as-of", "2026-12-16"]
+        self.assertEqual(json.loads(run_main(args)[1])["findings"], [])
+        status, out, _ = run_main(args + ["--sent-lag-days", "7"])
+        self.assertEqual(status, 0)
+        warning, = json.loads(out)["findings"]
+        self.assertEqual(warning["code"], "sent_lag")
+        self.assertEqual(warning["severity"], "warning")
+        self.assertIn("10 days after", warning["message"])
+
+    def test_sent_lag_threshold_and_missing_dates(self):
+        for value in ("2026-12-08", "2026-11-24", "2026-12-04",
+                      "", "not a date"):
+            with self.subTest(value=value):
+                _, findings, _ = audit_rows(
+                    [base_row(Sent=value)], HEADER + ["Sent"],
+                    sent_lag_days=7)
+                self.assertEqual(findings, [])
+        _, findings, _ = audit_rows([base_row()], sent_lag_days=7)
+        self.assertEqual(findings, [])
+
+    def test_created_lag_before_invoice_with_recent_sent_date(self):
+        _, findings, _ = audit_rows(
+            [base_row(**{"Created Date": "2026-11-21",
+                         "Sent Date": "2026-12-02"})],
+            HEADER + ["Created Date", "Sent Date"], sent_lag_days=7)
+        self.assertEqual(codes(findings), ["sent_lag"])
+        self.assertIn("10 days before", findings[0].message)
+
+    def test_sent_lag_zero_is_not_off(self):
+        _, findings, _ = audit_rows(
+            [base_row(Sent="2026-12-02")], HEADER + ["Sent"],
+            sent_lag_days=0)
+        self.assertEqual(codes(findings), ["sent_lag"])
+        self.assertIn("1 day after", findings[0].message)
+
     def test_due_before_invoice_date(self):
         _, findings, _ = audit_rows(
             [base_row(**{"Due Date": "2026-11-01", "Terms": ""})])
