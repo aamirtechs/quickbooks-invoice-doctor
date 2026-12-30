@@ -44,6 +44,8 @@ FIELD_HEADERS = {
                  "customer company", "company"],
     "invoice_date": ["invoice date", "date", "transaction date",
                      "txn date", "created", "created date"],
+    "created_date": ["created date", "date created", "created"],
+    "sent_date": ["sent date", "date sent", "sent"],
     "due_date": ["due date", "due", "payment due date"],
     "terms": ["terms", "payment terms", "term"],
     "total": ["amount", "total", "invoice total", "total amount",
@@ -366,6 +368,7 @@ def audit(rows, opts=None):
     opts.setdefault("as_of", date.today())
     opts.setdefault("tolerance", Decimal("0.01"))
     opts.setdefault("stale_days", 90)
+    opts.setdefault("sent_lag_days", None)
     opts.setdefault("concentration_threshold", Decimal("50"))
     opts.setdefault("currency", None)
     for field in FIELD_HEADERS:
@@ -503,6 +506,24 @@ def audit(rows, opts=None):
                 "Without a date the invoice drops out of aging "
                 "and period summaries; fill the date in "
                 "QuickBooks.")
+        limit = opts["sent_lag_days"]
+        if invoice_date is not None and limit is not None:
+            for field, event in (("created_date", "Created"),
+                                 ("sent_date", "Sent")):
+                other = parse_date(values.get(field))
+                if other is None:
+                    continue
+                gap = (other - invoice_date).days
+                if abs(gap) > limit:
+                    add("warning", "sent_lag", row, label,
+                        "%s date %s is %d day%s %s invoice date %s "
+                        "(--sent-lag-days %d)"
+                        % (event, other.isoformat(), abs(gap),
+                           "" if abs(gap) == 1 else "s",
+                           "before" if gap < 0 else "after",
+                           invoice_date.isoformat(), limit),
+                        "Check the invoice date against the "
+                        "creation and delivery history.")
         due_date = None
         if values.get("due_date"):
             due_date = parse_date(values["due_date"])
@@ -1340,6 +1361,11 @@ def build_parser():
                    default=90, metavar="DAYS",
                    help="flag unpaid invoices older than this "
                         "many days (default 90)")
+    p.add_argument("--sent-lag-days", type=_non_negative_int,
+                   default=None, metavar="DAYS",
+                   help="warn when a created or sent date differs "
+                        "from the invoice date by more than this "
+                        "many days (default off)")
     p.add_argument("--concentration-threshold",
                    type=_percent_arg, default=Decimal("50"),
                    metavar="PERCENT",
@@ -1375,6 +1401,7 @@ def main(argv=None):
         "as_of": args.as_of or date.today(),
         "tolerance": args.tolerance,
         "stale_days": args.stale_days,
+        "sent_lag_days": args.sent_lag_days,
         "concentration_threshold": args.concentration_threshold,
         "currency": args.currency,
     }

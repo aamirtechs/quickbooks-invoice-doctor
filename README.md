@@ -102,6 +102,7 @@ python3 quickbooks_invoice_doctor.py invoices.csv --json
 | `--as-of YYYY-MM-DD` | today | Date overdue, stale and future checks are measured against |
 | `--tolerance AMOUNT` | `0.01` | Allowed rounding gap for money checks; exactly at the tolerance passes |
 | `--stale-days DAYS` | `90` | Flag unpaid invoices older than this many days |
+| `--sent-lag-days DAYS` | off | Warn when a created or sent date is more than DAYS before or after the invoice date |
 | `--concentration-threshold PERCENT` | `50` | Flag one customer owing more than this percent of the open balance |
 | `--currency CODE` | none | Expected currency; invoices in another currency are errors |
 | `--verbose` | off | Show every finding, not just examples |
@@ -232,6 +233,10 @@ Warnings:
   Only checked when at least three customers owe money, so
   a one-customer export is never flagged.
 * `future_dated_invoice`: invoice date after `--as-of`.
+* `sent_lag`: with `--sent-lag-days 7`, an invoice dated
+  December 1 and sent December 11 warns; December 8 does not.
+  Created and sent dates are checked separately in either
+  direction. Missing or unreadable dates are skipped.
 * `missing_due_date`, `missing_terms`: unpaid invoice with
   no due date or no terms. Paid and voided invoices are not
   flagged for these.
